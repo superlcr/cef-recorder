@@ -1,0 +1,25 @@
+# Build
+build/
+cmake-build-*/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+*.dSYM/
+
+# Output files
+*.mp4
+*.mp4.json
+
+# Temporary files
+*.tmp
+*.log
+
+# CEF
+third_party/cef
