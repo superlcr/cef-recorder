@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ninja:*)",
+      "Bash(cmake:*)",
+      "Bash(./cef-recorder.app/Contents/MacOS/cef-recorder:*)",
+      "Bash(ffprobe:*)"
+    ]
+  }
+}
