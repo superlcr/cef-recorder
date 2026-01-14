@@ -66,8 +66,23 @@ cef-recorder/
 ### 2.4 Rendering Mode
 
 *   **Software Rendering**: We explicitly use `--disable-gpu --disable-gpu-compositing` to force pure software rasterization. This avoids known GPU-related instabilities in CEF OSR mode on macOS and eliminates the GPU readback overhead that would otherwise be required to transfer pixels from GPU to system memory.
-*   **Frame Triggering**: We use `CefBrowserHost::Invalidate()` to request repaints. This is more stable than `SendExternalBeginFrame()` which has known issues ([CEF Issue #2800](https://github.com/chromiumembedded/cef/issues/2800)).
-*   **Paint Timeout**: A **100 ms wall-time watchdog** handles asynchronous `OnPaint` timing in Virtual Time mode. Due to CEF's asynchronous rendering model, `OnPaint` callbacks may not fire synchronously with `Invalidate()` calls when Virtual Time is active. The watchdog uses the latest frame from `last_frame_buffer_` (continuously updated by `OnPaint`) instead of blocking.
+*   **Frame Triggering**: We use `external_begin_frame_enabled=true` with `CefBrowserHost::SendExternalBeginFrame()` to manually control frame timing. This provides deterministic frame scheduling for CSS animation synchronization.
+*   **Paint Timeout**: A **100 ms wall-time watchdog** handles asynchronous `OnPaint` timing in Virtual Time mode. Due to CEF's asynchronous rendering model, `OnPaint` callbacks may not fire synchronously with `SendExternalBeginFrame()` calls when Virtual Time is active. The watchdog uses the latest frame from `last_frame_buffer_` (continuously updated by `OnPaint`) instead of blocking.
+
+### 2.5 Dual Time System Architecture
+
+The browser has two independent time systems that must be controlled separately:
+
+**1. JavaScript Virtual Time (`Emulation.setVirtualTimePolicy`)**
+*   Controls: `Date.now()`, `setTimeout`, `setInterval`, `requestAnimationFrame`, `performance.now()`
+*   We pause it at startup, then advance by fixed budgets (1000/fps ms per frame)
+*   Triggers `virtualTimeBudgetExpired` event when budget is consumed
+
+**2. CSS Animation Time (`Animation` domain)**
+*   CSS animations use `DocumentTimeline`, which is completely separate from JS virtual time
+*   We freeze it with `Animation.setPlaybackRate(0)` after page load
+*   Each frame, we manually seek all tracked animations to the current virtual time using `Animation.seekAnimations(ids, currentTimeMs)`
+*   Animation IDs are tracked via `Animation.animationStarted` events
 
 ## 3. Core Component Design
 
@@ -93,8 +108,9 @@ To reconcile CEF's event loop with our linear recording logic, we implement a **
     *   If `PendingRequests > 0`: Wait for completion with a **100 ms wall-time timeout**. This ensures dynamic content (AJAX, lazy-loaded images) is captured without blocking indefinitely.
 7.  **Repaint Request**:
     *   Set `waiting_for_paint_` flag via `RecorderClient::SetWaitingForPaint(true)`.
-    *   Call `CefBrowserHost::Invalidate(PET_VIEW)` to request a repaint.
-    *   This triggers the compositor to produce a new frame if content has changed.
+    *   Sync CSS animations: Call `Animation.seekAnimations(animation_ids, current_virtual_time_ms)` to set all tracked CSS animations to the current virtual time.
+    *   Call `CefBrowserHost::SendExternalBeginFrame()` to trigger a frame (requires `external_begin_frame_enabled=true`).
+    *   This triggers the compositor to produce a new frame with CSS animations at the correct time.
 8.  **Capturing**:
     * Start a **100 ms watchdog** (wall-time, scheduled UI thread task, never a blocking sleep).
     * `OnPaint` callback continuously updates `last_frame_buffer_` regardless of `waiting_for_paint_` flag state.
@@ -111,12 +127,17 @@ We use the Native C++ API `CefBrowserHost::SendDevToolsMessage` instead of WebSo
 *   **Observer**: `VirtualTimeController` implements `CefDevToolsMessageObserver`.
 *   **MethodId**: We must maintain a strictly incrementing `message_id` to map Responses (ACKs) to Requests.
 *   **CDP Methods Used**:
-    *   `Emulation.setVirtualTimePolicy` - Control virtual time advancement
+    *   `Emulation.setVirtualTimePolicy` - Control JavaScript virtual time advancement
     *   `Network.enable` - Enable network request tracking
+    *   `Animation.enable` - Enable CSS animation tracking
+    *   `Animation.setPlaybackRate` - Freeze CSS animations globally (set to 0)
+    *   `Animation.seekAnimations` - Seek CSS animations to specific time
 *   **Events Subscribed**:
     *   `Emulation.virtualTimeBudgetExpired` - Virtual time budget exhausted
     *   `Network.requestWillBeSent` - Track in-flight requests
     *   `Network.loadingFinished` / `Network.loadingFailed` - Track request completion
+    *   `Animation.animationStarted` - Track new CSS animations
+    *   `Animation.animationCanceled` - Track removed CSS animations
 
 **CDP Policy Parameter Handling:**
 

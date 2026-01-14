@@ -1,5 +1,29 @@
 // Copyright (c) 2024 Bilibili. All rights reserved.
 // CEF Off-Screen Deterministic Recorder - Virtual Time Controller
+//
+// ============================================================================
+// TIME CONTROL ARCHITECTURE
+// ============================================================================
+//
+// This controller manages two separate time systems to achieve deterministic
+// video recording:
+//
+// 1. JavaScript Virtual Time (Emulation.setVirtualTimePolicy)
+//    - Controls: Date.now(), setTimeout, setInterval, requestAnimationFrame
+//    - We pause it initially, then advance by fixed budgets (1000/fps ms per frame)
+//    - Triggers virtualTimeBudgetExpired event when budget is consumed
+//
+// 2. CSS Animation Time (Animation domain)
+//    - CSS animations use a separate DocumentTimeline, independent of JS time
+//    - We freeze it with setPlaybackRate(0), then manually seek each frame
+//    - seekAnimations(ids, currentTime) sets animation progress
+//
+// Frame Loop:
+//   AdvanceVirtualTime(budget) → virtualTimeBudgetExpired event →
+//   seekAnimations(current_virtual_time_ms_) → SendExternalBeginFrame() →
+//   OnPaint callback → CompleteFrame() → next frame
+//
+// ============================================================================
 
 #include "browser/virtual_time_controller.h"
 
@@ -48,10 +72,16 @@ VirtualTimeController::VirtualTimeController(
     // Register as DevTools message observer
     devtools_registration_ = browser_->GetHost()->AddDevToolsMessageObserver(this);
 
+    // Step 1: Pause JavaScript virtual time immediately
+    // This freezes Date.now(), setTimeout, requestAnimationFrame, etc.
+    // Must be done before page starts executing JS to ensure deterministic behavior
+    virtual_time_policy_id_ = SendCDPMessage(
+        cdp::SetVirtualTimePolicy(next_message_id_++, "pause"));
+
     // Start in Idle state, waiting for load
     TransitionTo(ControllerState::WaitingForLoad);
 
-    std::cerr << "[VirtualTimeController] Initialized, waiting for page load" << std::endl;
+    std::cerr << "[VirtualTimeController] Initialized, virtual time paused, waiting for page load" << std::endl;
 }
 
 VirtualTimeController::~VirtualTimeController() {
@@ -66,10 +96,19 @@ void VirtualTimeController::OnLoadEnd() {
         return;
     }
 
-    std::cerr << "[VirtualTimeController] Load ended, enabling Network domain" << std::endl;
+    std::cerr << "[VirtualTimeController] Load ended, enabling domains" << std::endl;
 
     // Enable Network domain for request tracking
     network_enable_id_ = SendCDPMessage(cdp::NetworkEnable(next_message_id_++));
+
+    // Step 2: Enable Animation domain and freeze CSS animations
+    // CSS animations use DocumentTimeline, which is separate from JS virtual time.
+    // We must control them independently via the Animation CDP domain.
+    SendCDPMessage(cdp::AnimationEnable(next_message_id_++));
+
+    // Setting playbackRate to 0 freezes all CSS animations globally.
+    // We will manually seek them to the correct time each frame using seekAnimations().
+    SendCDPMessage(cdp::AnimationSetPlaybackRate(next_message_id_++, 0.0));
 
     TransitionTo(ControllerState::WaitingForNetworkIdle);
     wait_start_ = std::chrono::steady_clock::now();
@@ -113,10 +152,10 @@ void VirtualTimeController::ProcessState() {
             break;
 
         case ControllerState::InitializingVirtualTime:
-            std::cerr << "[VirtualTimeController] Initializing Virtual Time" << std::endl;
-            // Send initial virtual time policy
-            virtual_time_policy_id_ = SendCDPMessage(
-                cdp::SetVirtualTimePolicy(next_message_id_++, "pause"));
+            // Virtual time was already paused in constructor, now start recording
+            std::cerr << "[VirtualTimeController] Starting recording (virtual time already paused)" << std::endl;
+            last_frame_time_ = std::chrono::steady_clock::now();
+            TransitionTo(ControllerState::Stepping);
             break;
 
         case ControllerState::Stepping:
@@ -125,7 +164,8 @@ void VirtualTimeController::ProcessState() {
 
         case ControllerState::WaitingForBudgetExpired:
         case ControllerState::WaitingForNetworkSync:
-            // Waiting for CDP events
+        case ControllerState::WaitingForAnimationSeek:
+            // Waiting for CDP events/responses
             break;
 
         case ControllerState::WaitingForPaint:
@@ -231,10 +271,32 @@ void VirtualTimeController::RequestPaint() {
     // Set the waiting flag before requesting repaint
     client_->SetWaitingForPaint(true);
 
-    // Request a repaint
-    browser_->GetHost()->Invalidate(PET_VIEW);
+    // Step 3: Sync CSS animations to the current virtual time
+    // Since playbackRate is 0, animations are frozen. We manually seek each
+    // tracked animation to match the current virtual time (in milliseconds).
+    // This ensures CSS animations progress in sync with JS virtual time.
+    if (!animation_ids_.empty()) {
+        std::vector<std::string> ids(animation_ids_.begin(), animation_ids_.end());
+        animation_seek_id_ = next_message_id_;
+        SendCDPMessage(cdp::AnimationSeekAnimations(
+            next_message_id_++, ids, current_virtual_time_ms_));
+        // Wait for seekAnimations to complete before triggering render
+        TransitionTo(ControllerState::WaitingForAnimationSeek);
+        return;
+    }
 
-    // Start paint timeout
+    // No animations to sync, trigger paint immediately
+    TriggerPaint();
+}
+
+void VirtualTimeController::TriggerPaint() {
+    CEF_REQUIRE_UI_THREAD();
+
+    // Step 4: Trigger a paint/composite cycle
+    // With external_begin_frame_enabled=true, we control when frames are rendered.
+    // SendExternalBeginFrame() tells the compositor to produce a new frame.
+    browser_->GetHost()->SendExternalBeginFrame();
+
     TransitionTo(ControllerState::WaitingForPaint);
     StartPaintTimeout();
 }
@@ -385,15 +447,27 @@ void VirtualTimeController::OnDevToolsMethodResult(
         return;
     }
 
-    // Handle virtual time policy response
+    // Handle setVirtualTimePolicy response to get virtualTimeTicksBase
     if (message_id == virtual_time_policy_id_) {
-        if (state_ == ControllerState::InitializingVirtualTime) {
-            // Virtual time initialized, start stepping
-            std::cerr << "[VirtualTimeController] Virtual time initialized, starting recording"
-                      << std::endl;
-            last_frame_time_ = std::chrono::steady_clock::now();
-            TransitionTo(ControllerState::Stepping);
-        }
+        try {
+            auto j = nlohmann::json::parse(result_str);
+            if (j.contains("virtualTimeTicksBase")) {
+                double base = j["virtualTimeTicksBase"].get<double>();
+                // Only set the base time once (from the first pause command)
+                if (!frame_time_base_set_) {
+                    frame_time_base_ms_ = base;
+                    frame_time_base_set_ = true;
+                    std::cerr << "[VirtualTimeController] Frame time base set: "
+                              << frame_time_base_ms_ << "ms" << std::endl;
+                }
+            }
+        } catch (...) {}
+    }
+
+    // Handle seekAnimations response - now trigger the paint
+    if (message_id == animation_seek_id_ &&
+        state_ == ControllerState::WaitingForAnimationSeek) {
+        TriggerPaint();
     }
 }
 
@@ -462,6 +536,31 @@ void VirtualTimeController::OnDevToolsEvent(
             if (state_ == ControllerState::WaitingForNetworkSync &&
                 pending_requests_.empty()) {
                 RequestPaint();
+            }
+        } catch (...) {}
+        return;
+    }
+
+    // Handle Animation events - track animation IDs for seekAnimations
+    if (method_str == "Animation.animationStarted") {
+        try {
+            auto j = nlohmann::json::parse(params_str);
+            if (j.contains("animation") && j["animation"].contains("id")) {
+                std::string anim_id = j["animation"]["id"].get<std::string>();
+                animation_ids_.insert(anim_id);
+                std::cerr << "[VirtualTimeController] Animation started: " << anim_id
+                          << " (total: " << animation_ids_.size() << ")" << std::endl;
+            }
+        } catch (...) {}
+        return;
+    }
+
+    if (method_str == "Animation.animationCanceled") {
+        try {
+            auto j = nlohmann::json::parse(params_str);
+            if (j.contains("id")) {
+                std::string anim_id = j["id"].get<std::string>();
+                animation_ids_.erase(anim_id);
             }
         } catch (...) {}
         return;

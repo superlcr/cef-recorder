@@ -61,14 +61,11 @@ brew install cmake
 ### 编译
 
 ```bash
-# 创建构建目录
-mkdir build && cd build
-
 # 配置 (Release 模式)
-cmake -DCMAKE_BUILD_TYPE=Release ..
+cmake -B build -DCMAKE_BUILD_TYPE=Release .
 
 # 编译
-make -j$(sysctl -n hw.ncpu)
+cmake --build build --config Release
 ```
 
 构建完成后，App Bundle 位于 `build/Release/cef-recorder.app`。
@@ -100,7 +97,7 @@ make -j$(sysctl -n hw.ncpu)
 ./build/Release/cef-recorder.app/Contents/MacOS/cef-recorder \
   --url="file://$(pwd)/test/test_page.html" \
   --output="/tmp/test_recording.mp4" \
-  --duration=3 \
+  --duration=5 \
   --fps=30 \
   --width=1920 \
   --height=1080

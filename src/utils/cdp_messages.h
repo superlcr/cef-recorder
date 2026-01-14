@@ -5,6 +5,7 @@
 #define CEF_RECORDER_UTILS_CDP_MESSAGES_H_
 
 #include <string>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 namespace cef_recorder {
@@ -50,6 +51,53 @@ inline std::string SetVirtualTimePolicy(int id,
         params["maxVirtualTimeTaskStarvationCount"] = max_virtual_time_task_starvation_count;
     }
     return CreateMessage(id, "Emulation.setVirtualTimePolicy", params);
+}
+
+// HeadlessExperimental.beginFrame
+// frameTimeTicks: Timestamp of this BeginFrame in Renderer TimeTicks (milliseconds of uptime)
+// interval: Duration between BeginFrames in milliseconds (default ~16.666 for 60fps)
+inline std::string BeginFrame(int id, double frame_time_ticks_ms, double interval_ms = 16.666) {
+    json params = {
+        {"frameTimeTicks", frame_time_ticks_ms},
+        {"interval", interval_ms}
+    };
+    return CreateMessage(id, "HeadlessExperimental.beginFrame", params);
+}
+
+// HeadlessExperimental.enable
+inline std::string HeadlessExperimentalEnable(int id) {
+    return CreateMessage(id, "HeadlessExperimental.enable");
+}
+
+// Animation.enable
+inline std::string AnimationEnable(int id) {
+    return CreateMessage(id, "Animation.enable");
+}
+
+// Animation.setPlaybackRate - set the playback rate of the document timeline
+inline std::string AnimationSetPlaybackRate(int id, double playback_rate) {
+    json params = {
+        {"playbackRate", playback_rate}
+    };
+    return CreateMessage(id, "Animation.setPlaybackRate", params);
+}
+
+// Animation.seekAnimations - seek animations to a particular time
+inline std::string AnimationSeekAnimations(int id, const std::vector<std::string>& animation_ids, double current_time_ms) {
+    json params = {
+        {"animations", animation_ids},
+        {"currentTime", current_time_ms}
+    };
+    return CreateMessage(id, "Animation.seekAnimations", params);
+}
+
+// Animation.setPaused - pause or unpause a set of animations
+inline std::string AnimationSetPaused(int id, const std::vector<std::string>& animation_ids, bool paused) {
+    json params = {
+        {"animations", animation_ids},
+        {"paused", paused}
+    };
+    return CreateMessage(id, "Animation.setPaused", params);
 }
 
 // Parse CDP response

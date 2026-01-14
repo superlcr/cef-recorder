@@ -93,6 +93,9 @@ void RecorderApp::OnContextInitialized() {
     CefWindowInfo window_info;
     window_info.SetAsWindowless(0);  // No parent window, pure OSR
 
+    // Enable external BeginFrame control for deterministic CSS animation timing
+    window_info.external_begin_frame_enabled = true;
+
     // Browser settings
     CefBrowserSettings browser_settings;
     browser_settings.windowless_frame_rate = config_.fps;

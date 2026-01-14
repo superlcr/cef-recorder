@@ -8,7 +8,7 @@ The goal of this project is to build a high-performance, deterministic video gen
 ### 2.1 Core Features
 | Feature ID | Description | Acceptance Criteria |
 | :--- | :--- | :--- |
-| **F-01** | **Deterministic Rendering** | Video duration/speed is mathematically exact. Every Virtual Time step produces at most one `OnPaint` event and exactly one encoded frame. Includes **Paint Timeout** fallback to use the latest available frame if `OnPaint` callback timing is asynchronous. <br> *Implementation*: CDP Virtual Time Policy + Watchdog. |
+| **F-01** | **Deterministic Rendering** | Video duration/speed is mathematically exact. Every Virtual Time step produces at most one `OnPaint` event and exactly one encoded frame. Includes **Paint Timeout** fallback to use the latest available frame if `OnPaint` callback timing is asynchronous. Supports both JavaScript animations and CSS animations. <br> *Implementation*: CDP Virtual Time Policy (JS) + Animation Domain (CSS) + Watchdog. |
 | **F-02** | **Full Resource Loading** | Wait for **Startup Network Idle** before starting. Includes **Max Wait Timeout** to prevent hangs. <br> *Implementation*: Network Quiescence + Hard Limit. |
 | **F-03** | **Offline Encoding** | High-speed x264 encoding. Includes **Backpressure** to pause rendering if encoder lags, preventing OOM. <br> *Implementation*: Threaded FFmpeg + Queue Limit. |
 | **F-04** | **Arbitrary Input** | Support `http(s)://` and `file://` protocols. |
@@ -90,6 +90,11 @@ The goal of this project is to build a high-performance, deterministic video gen
 4.  **CDP Policy Handling**:
     *   `Emulation.setVirtualTimePolicy` with `"pause"` policy must NOT include `maxVirtualTimeTaskStarvationCount` parameter (causes error).
     *   `Emulation.setVirtualTimePolicy` with `"advance"` policy should include `budget` and `maxVirtualTimeTaskStarvationCount` parameters.
+5.  **Dual Time System Control**:
+    *   **JavaScript Time**: Controlled via `Emulation.setVirtualTimePolicy`. Affects `Date.now()`, `setTimeout`, `setInterval`, `requestAnimationFrame`, `performance.now()`.
+    *   **CSS Animation Time**: Controlled via `Animation` CDP domain. CSS animations use a separate `DocumentTimeline` that is independent of JavaScript virtual time.
+    *   **CSS Animation Sync**: Use `Animation.setPlaybackRate(0)` to freeze CSS animations globally, then `Animation.seekAnimations(ids, currentTime)` each frame to sync with virtual time.
+    *   **Frame Rendering**: Use `external_begin_frame_enabled` mode with `SendExternalBeginFrame()` to manually trigger rendering cycles.
 
 ### 3.3 Dependencies
 *   **CEF**: `third-party/cef` (Binary Distribution).

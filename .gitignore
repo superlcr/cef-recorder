@@ -13,10 +13,6 @@ cmake-build-*/
 .DS_Store
 *.dSYM/
 
-# Output files
-*.mp4
-*.mp4.json
-
 # Temporary files
 *.tmp
 *.log

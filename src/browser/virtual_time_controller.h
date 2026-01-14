@@ -53,6 +53,7 @@ enum class ControllerState {
     Stepping,
     WaitingForBudgetExpired,
     WaitingForNetworkSync,
+    WaitingForAnimationSeek,  // Wait for seekAnimations to complete before rendering
     WaitingForPaint,
     Finished,
     Error
@@ -107,6 +108,7 @@ private:
     // Frame stepping
     void AdvanceVirtualTime();
     void RequestPaint();
+    void TriggerPaint();  // Actually trigger the paint after animation sync
     void StartPaintTimeout();
     void CancelPaintTimeout();
     void OnPaintTimeoutFired();
@@ -136,6 +138,15 @@ private:
     std::set<std::string> pending_requests_;
     int network_enable_id_ = 0;
     int virtual_time_policy_id_ = 0;
+
+    // Animation tracking for CSS animation sync
+    std::set<std::string> animation_ids_;
+    int animation_seek_id_ = 0;  // Track seekAnimations message ID
+
+    // Frame time tracking for beginFrame
+    // This is the base time when virtual time was first enabled (renderer uptime in ms)
+    double frame_time_base_ms_ = 0.0;
+    bool frame_time_base_set_ = false;
 
     // Timers (using CefPostDelayedTask internally)
     bool network_idle_timer_pending_ = false;
